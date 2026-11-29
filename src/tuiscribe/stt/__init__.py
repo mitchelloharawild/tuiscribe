@@ -13,6 +13,9 @@ class Transcript:
     text: str
     no_speech_prob: float | None = None
     avg_logprob: float | None = None
+    # (start, end, word) in seconds from the start of the audio; a word keeps its
+    # leading space, so joining them gives the text. None if the backend has none.
+    words: tuple[tuple[float, float, str], ...] | None = None
 
 
 class Transcriber(Protocol):

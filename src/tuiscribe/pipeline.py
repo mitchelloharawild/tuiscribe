@@ -19,7 +19,7 @@ from __future__ import annotations
 import queue
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -30,8 +30,8 @@ from .config import SAMPLE_RATE
 from .events import EventBus, FinalEvent, PartialEvent, StatusEvent
 from .merge import Merger
 from .output import TranscriptWriter
-from .records import Item, Note, Segment
-from .stt import Transcriber
+from .records import Item, Note, Segment, apply_speakers
+from .stt import Transcriber, Transcript
 
 if TYPE_CHECKING:
     from .diarize import Diarizer
@@ -293,9 +293,10 @@ class Pipeline:
                 start=start,
                 end=round(utt.end, 3),
                 text=tr.text,
-                speaker=self._speaker(utt.channel, start, utt.audio, utt.end - utt.start),
+                speaker=self._speaker(utt, start),
                 no_speech_prob=None if tr.no_speech_prob is None else round(tr.no_speech_prob, 4),
                 avg_logprob=None if tr.avg_logprob is None else round(tr.avg_logprob, 4),
+                words=session_words(tr, utt),
             )
             self._last_text[utt.channel] = tr.text
             with self._merger_lock:
@@ -322,13 +323,14 @@ class Pipeline:
             for ch in list(self.diarizer.channels):
                 self.diarizer.set_enabled(ch, False)
 
-    def _speaker(self, channel: str, start: float, audio: np.ndarray, duration: float) -> str | None:
+    def _speaker(self, utt: Utterance, start: float) -> str | None:
+        channel, audio, duration = utt.channel, utt.audio, utt.end - utt.start
         # Not ready yet (model still loading after a switch-on): no live label;
         # the end-of-session pass labels it from the saved audio.
         if self.diarizer is None or not self.diarizer.ready or not self.diarizer.applies(channel):
             return None
         try:
-            return self.diarizer.label((channel, start), audio, duration)
+            return self.diarizer.label((channel, start), audio, duration, utt.offset)
         except Exception as e:  # noqa: BLE001
             self._diarize_errors += 1
             if self._diarize_errors <= 3:
@@ -413,9 +415,10 @@ def transcribe_offline(
             start = round(utt.start, 3)
             speaker = None
             if diarizer is not None and diarizer.applies(utt.channel):
-                speaker = diarizer.label((utt.channel, start), utt.audio, utt.end - utt.start)
+                speaker = diarizer.label((utt.channel, start), utt.audio, utt.end - utt.start, utt.offset)
             seg = Segment(utt.channel, start, round(utt.end, 3), tr.text, speaker=speaker,
-                          no_speech_prob=tr.no_speech_prob, avg_logprob=tr.avg_logprob)  # fmt: skip
+                          no_speech_prob=tr.no_speech_prob, avg_logprob=tr.avg_logprob,
+                          words=session_words(tr, utt))  # fmt: skip
             last_text[utt.channel] = tr.text
             segments.append(seg)
             if writer is not None:
@@ -425,6 +428,19 @@ def transcribe_offline(
     if diarizer is not None:
         final = diarizer.final_labels()
         if writer is not None:
-            writer.relabel(final)
-        segments = [replace(s, speaker=final.get((s.channel, s.start), s.speaker)) for s in segments]
+            writer.relabel(final, diarizer.turns)
+        segments, _ = apply_speakers(segments, final, diarizer.turns)
     return segments
+
+
+def session_words(tr: Transcript, utt: Utterance) -> tuple[tuple[float, float, str], ...] | None:
+    """The transcript's word times in session seconds, kept within the utterance."""
+    if not tr.words:
+        return None
+    t0 = utt.start if utt.offset is None else utt.offset
+    lo, hi = utt.start, utt.end
+
+    def at(t: float) -> float:
+        return round(min(max(t0 + t, lo), hi), 3)
+
+    return tuple((at(a), at(b), w) for a, b, w in tr.words)

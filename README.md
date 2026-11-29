@@ -99,9 +99,16 @@ point is labelled for the whole session, including speech from before you
 switched it on (this uses the saved audio, so not with `--no-save-audio`). An
 input switched off again gets no labels.
 
-A very short utterance ("yeah") takes the nearest or the previous speaker. If one
-person is split into two speakers, lower `--speaker-threshold`; if two people are
-merged into one, raise it.
+When the next person starts before there is a pause, one utterance holds both
+of them. At the end, such an utterance is split where the voice changes, text
+included (this needs word times, which transcripts get from this version on;
+`tuiscribe diarize` on an older transcript gives it its main speaker's label).
+
+A very short utterance ("yeah") takes the nearest or the previous speaker. A
+group with under 10 s of speech in all (or under 5% of the input's speech, in a
+short session) joins the speaker it sounds most like. If one person is split
+into two speakers, lower `--speaker-threshold`; if two people are merged into
+one, raise it.
 
 ### Known speakers
 

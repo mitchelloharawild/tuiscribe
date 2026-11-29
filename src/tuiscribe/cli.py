@@ -18,7 +18,7 @@ from .capture.devices import Device, DeviceError, list_devices, resolve
 from .config import CHANNEL_LABELS, CHANNELS
 from .controller import Controller
 from .events import FinalEvent, PartialEvent, SourceEvent, StatusEvent
-from .records import Header, Note, Segment, from_json, to_json
+from .records import Header, Note, Segment, apply_speakers, from_json, to_json
 from .render import RenderOptions, fmt_clock, render_records
 
 app = typer.Typer(
@@ -374,10 +374,11 @@ def diarize(
         labels = diarizer.final_labels(todo, clip)
     finally:
         close()
-    records = [
-        replace(r, speaker=labels.get((r.channel, r.start))) if isinstance(r, Segment) and r.channel in chans else r
-        for r in records
-    ]
+    speakers = {(s.channel, s.start): labels.get((s.channel, s.start)) for s in todo}
+    n_before = sum(isinstance(r, Segment) for r in records)
+    records, _ = apply_speakers(records, speakers, diarizer.turns)
+    split = sum(isinstance(r, Segment) for r in records) - n_before
+    no_words = sum(1 for s in todo if (s.channel, s.start) in diarizer.turns and not s.words)
     out_md = output or md_path
     _write_session(out_md, records, opts)
     for ch in chans:
@@ -385,6 +386,13 @@ def diarize(
         known = diarizer.matched.get(ch, {})
         detail = ", ".join(f"{n} ({known[n]:.2f})" for n in names if n in known)
         typer.echo(f"{CHANNEL_LABELS[ch]}: {len(names)} speaker{'s' if len(names) != 1 else ''}" + (f"; known: {detail}" if detail else ""))
+    if split:
+        typer.echo(f"split segments where the speaker changes: {split} more segments")
+    if no_words:
+        typer.echo(
+            f"{no_words} segments change speaker partway but have no word times (transcribed before they were saved), "
+            "so they keep the main speaker's label; `tuiscribe replay` re-transcribes with them"
+        )
     typer.echo(f"wrote {out_md} (+ {sidecar_path(out_md).name})")
 
 

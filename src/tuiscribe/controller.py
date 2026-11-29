@@ -165,7 +165,8 @@ class Controller:
             return
         try:
             speakers = self.pipeline.final_speakers() if self.diarizer is None else self._final_speakers()
-            self.relabelled = self.writer.relabel(speakers)
+            turns = self.diarizer.turns if self.diarizer is not None else {}
+            self.relabelled = self.writer.relabel(speakers, turns)
         except Exception as e:  # noqa: BLE001 - keep the live labels; still write the footer
             self.bus.publish(StatusEvent("error", f"could not update speaker labels: {e}"))
             return

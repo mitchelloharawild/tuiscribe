@@ -35,6 +35,8 @@ MODELS = {
 }
 DEFAULT_MODEL = "campplus"
 MIN_AUDIO_S = 0.3  # shorter than this gives no embedding at all
+WINDOW_S = 1.5  # sliding windows within an utterance, for finding speaker changes
+HOP_S = 0.5
 
 
 def cache_dir() -> Path:
@@ -100,3 +102,18 @@ class SpeakerEmbedder:
         fb.accept_waveform(SAMPLE_RATE, (np.asarray(audio, dtype=np.float32) * self.model.scale).tolist())
         fb.input_finished()
         return np.array([fb.get_frame(i) for i in range(fb.num_frames_ready)], dtype=np.float32)
+
+
+def embed_windows(embedder, audio: np.ndarray, offset: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Embeddings of `WINDOW_S` windows every `HOP_S` across `audio`: (start times, (n, dim)).
+    `offset` is the session time of audio[0]. Audio shorter than one window gives none."""
+    win, hop = int(WINDOW_S * SAMPLE_RATE), int(HOP_S * SAMPLE_RATE)
+    times, embs = [], []
+    for a in range(0, len(audio) - win + 1, hop):
+        e = embedder.embed(audio[a : a + win])
+        if e is not None:
+            times.append(offset + a / SAMPLE_RATE)
+            embs.append(e)
+    if not embs:
+        return np.zeros(0), np.zeros((0, 0), np.float32)
+    return np.array(times), np.stack(embs)

@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import os
 import threading
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from .records import Footer, Header, Item, Segment, to_json
+from .records import Footer, Header, Item, Segment, Turn, apply_speakers, to_json
 from .render import RenderOptions, render_footer, render_header, render_item
 
 
@@ -74,23 +73,19 @@ class TranscriptWriter:
         with self._lock:
             return [r for r in self._session if isinstance(r, Segment)]
 
-    def relabel(self, speakers: dict[tuple[str, float], str | None]) -> int:
-        """Set `speaker` on this session's segments, keyed by (channel, start), and
+    def relabel(
+        self, speakers: dict[tuple[str, float], str | None], turns: dict[tuple[str, float], list[Turn]] | None = None
+    ) -> int:
+        """Set `speaker` on this session's segments, keyed by (channel, start), split
+        those in `turns` where the speaker changes (see `records.split_segment`), and
         rewrite the session in both files. Returns the number of segments changed."""
         with self._lock:
             if self.closed or not self._session:
                 return 0
-            new: list[Header | Item] = []
-            changed = 0
-            for rec in self._session:
-                if isinstance(rec, Segment) and (rec.channel, rec.start) in speakers:
-                    sp = speakers[(rec.channel, rec.start)]
-                    if sp != rec.speaker:
-                        rec = replace(rec, speaker=sp)
-                        changed += 1
-                new.append(rec)
+            new, changed = apply_speakers(self._session, speakers, turns)
             if not changed:
                 return 0
+            self.segments = sum(isinstance(r, Segment) for r in new)
             md_at, jsonl_at = self._offsets
             for fh, at in ((self._md, md_at), (self._jsonl, jsonl_at)):
                 fh.flush()

@@ -220,7 +220,7 @@ def test_controller_relabel_no_change_is_silent(tmp_path):
 
 def test_controller_relabel_error_publishes_and_does_not_raise(tmp_path):
     class Boom:
-        def relabel(self, labels):
+        def relabel(self, labels, turns=None):
             raise OSError("disk full")
 
     c = Controller({"system": dev(1, "sink")})
@@ -242,7 +242,7 @@ def test_controller_stop_relabels_before_footer(tmp_path):
     order = []
 
     class W:
-        def relabel(self, labels):
+        def relabel(self, labels, turns=None):
             order.append("relabel")
             return 0
 
@@ -269,7 +269,7 @@ def test_controller_stop_unfinished_skips_relabel(tmp_path):
     order = []
 
     class W:
-        def relabel(self, labels):
+        def relabel(self, labels, turns=None):
             order.append("relabel")
 
         def footer(self, *a):

@@ -29,6 +29,7 @@ class Utterance:
     end: float  # session seconds (end of last speech window)
     audio: np.ndarray = field(repr=False)  # includes pre-roll and a short tail
     seq: int = 0  # per-channel sequence number, shared with its partials
+    offset: float | None = None  # session time of audio[0] (None: `start`)
 
 
 @dataclass
@@ -162,10 +163,11 @@ class Segmenter:
         start, end, seq = self.speech_start, self._last_speech_end, self._seq
         keep_until = end + self.tail_s if trim_tail else float("inf")
         audio = [a for a, ts in zip(self._audio, self._times) if ts < keep_until]
+        offset = self._times[0] if self._times else start
         self._reset_speech()
         if end - start < self.min_speech_s or not audio:
             return SpeechDiscarded(self.channel, start, seq)
-        return Utterance(self.channel, start, end, np.concatenate(audio), seq)
+        return Utterance(self.channel, start, end, np.concatenate(audio), seq, offset)
 
     def _split(self) -> list[SegmenterEvent]:
         """Cut an over-long utterance at the quietest window in its last third."""
@@ -177,7 +179,8 @@ class Segmenter:
         tail_probs = self._probs[cut:]
         assert self.speech_start is not None
         cut_t = tail_times[0] if tail_times else self._last_speech_end
-        head = Utterance(self.channel, self.speech_start, cut_t, np.concatenate(head_audio), self._seq)
+        offset = head_times[0] if head_times else self.speech_start
+        head = Utterance(self.channel, self.speech_start, cut_t, np.concatenate(head_audio), self._seq, offset)
 
         # continue speaking as a new utterance from the cut point
         self._seq += 1

@@ -8,7 +8,13 @@
   speakers 0..n-1, which an utterance joins only at `SEED_THRESHOLD` or more,
   so an unknown voice is not taken for a known one.
 - `cluster_all`: average-linkage agglomerative clustering over a whole
-  session, run once at the end to correct early live decisions.
+  session, run once at the end to correct early live decisions. A group with
+  too little speech to be a real speaker (a few short interjections whose
+  embeddings are noisy) is merged into the group it sounds most like.
+
+- `speaker_changes`: where, inside one utterance, the voice switches to
+  another group. In a fast exchange the next person often starts before the
+  segmenter sees a pause, so one utterance can hold two people.
 
 `cluster_all` numbers speakers by first appearance (0, 1, ...); the online
 clusterer numbers new speakers after its seeds, in order of appearance.
@@ -24,6 +30,12 @@ DEFAULT_THRESHOLD = 0.5
 MIN_RELIABLE_S = 1.0
 SEED_THRESHOLD = 0.5  # similarity needed to join a known voice (at least `threshold`)
 SEED_SECONDS = 30.0  # weight of a known voice against this session's speech
+FOUND_S = 2.5  # at the end, only utterances this long found groups (if there are any)
+MIN_GROUP_S = 10.0  # speech a final group needs to stand as its own speaker ...
+MIN_GROUP_SHARE = 0.05  # ... or this share of the channel's speech, if that is less
+CHANGE_MARGIN = 0.1  # a window counts for a group only this far ahead of the next one
+CHANGE_RUN = 2  # windows in a row (1 s at a 0.5 s hop) the new voice must hold
+MIN_CHANGE_WINDOWS = 4  # fewer windows than this: too short to look for a change
 
 
 class OnlineClusterer:
@@ -85,10 +97,19 @@ def cluster_all(
     durations: list[float],
     threshold: float = DEFAULT_THRESHOLD,
     min_reliable_s: float = MIN_RELIABLE_S,
+    min_group_s: float = MIN_GROUP_S,
+    min_group_share: float = MIN_GROUP_SHARE,
+    found_s: float = FOUND_S,
 ) -> list[int]:
-    """Cluster reliable utterances with AHC; attach the rest to their nearest cluster."""
+    """Cluster utterances of at least `found_s` with AHC (or, if there are none, those
+    of at least `min_reliable_s`); attach the rest to their nearest cluster; merge
+    groups with less than `min_group_s` of speech (or `min_group_share` of it all,
+    if less) into their nearest group. Short utterances are left out of AHC because
+    their noisy embeddings, alike in being noisy, otherwise pool into a group."""
     n = len(embs)
-    reliable = [i for i in range(n) if embs[i] is not None and durations[i] >= min_reliable_s]
+    reliable = [i for i in range(n) if embs[i] is not None and durations[i] >= found_s]
+    if not reliable:
+        reliable = [i for i in range(n) if embs[i] is not None and durations[i] >= min_reliable_s]
     labels = [-1] * n
     if reliable:
         X = np.stack([embs[i] for i in reliable])
@@ -110,7 +131,43 @@ def cluster_all(
     for i in reversed(range(n)):
         if labels[i] == -1:
             labels[i] = labels[i + 1] if i + 1 < n else 0
+    labels = _absorb_small(embs, durations, labels, min(min_group_s, min_group_share * sum(durations)))
     return _by_first_appearance(labels)
+
+
+def _absorb_small(embs: list[np.ndarray | None], durations: list[float], labels: list[int], min_s: float) -> list[int]:
+    """Merge the smallest group under `min_s` of speech into the group whose centroid
+    is most similar, until none is left (or only one group)."""
+    labels = list(labels)
+    while True:
+        total: dict[int, float] = {}
+        for k, d in zip(labels, durations):
+            total[k] = total.get(k, 0.0) + d
+        small = [k for k in total if total[k] < min_s]
+        if not small or len(total) < 2:
+            return labels
+        k = min(small, key=lambda j: total[j])
+        cents = _centroids(embs, durations, labels)
+        others = [j for j in total if j != k]
+        if k in cents and any(j in cents for j in others):
+            target = max((j for j in others if j in cents), key=lambda j: float(cents[j] @ cents[k]))
+        else:  # no embedding to compare: the largest group
+            target = max(others, key=lambda j: total[j])
+        labels = [target if lab == k else lab for lab in labels]
+
+
+def _centroids(embs: list[np.ndarray | None], durations: list[float], labels: list[int]) -> dict[int, np.ndarray]:
+    """Duration-weighted, normalised mean embedding per group (reliable ones if any)."""
+    out = {}
+    for k in set(labels):
+        pairs = [(e, d) for e, d, lab in zip(embs, durations, labels) if lab == k and e is not None]
+        pairs = [(e, d) for e, d in pairs if d >= MIN_RELIABLE_S] or pairs
+        if pairs:
+            c = sum(e * d for e, d in pairs)
+            norm = float(np.linalg.norm(c))
+            if norm > 0:
+                out[k] = c / norm
+    return out
 
 
 def _ahc(X: np.ndarray, threshold: float) -> list[int]:
@@ -138,3 +195,35 @@ def _ahc(X: np.ndarray, threshold: float) -> list[int]:
 def _by_first_appearance(labels: list[int]) -> list[int]:
     order: dict[int, int] = {}
     return [order.setdefault(k, len(order)) for k in labels]
+
+
+def speaker_changes(
+    times: np.ndarray,
+    embs: np.ndarray,
+    centroids: np.ndarray,
+    window_s: float,
+    margin: float = CHANGE_MARGIN,
+    run: int = CHANGE_RUN,
+) -> list[tuple[float, int]]:
+    """Speaker turns within one utterance from its sliding-window embeddings.
+
+    Each window goes to the most similar of `centroids` if it is `margin` ahead of
+    the next best, else to none. A turn starts where `run` windows in a row (not
+    counting undecided ones) go to a group other than the current one. Returns
+    [(time, group), ...]: the first turn's time is the first window's start; each
+    later one is at the centre of the window that starts it. Empty if undecided.
+    """
+    if len(times) < MIN_CHANGE_WINDOWS or len(centroids) < 2:
+        return []
+    sims = embs @ centroids.T
+    order = np.argsort(-sims, axis=1)
+    rows = np.arange(len(sims))
+    ahead = sims[rows, order[:, 0]] - sims[rows, order[:, 1]] >= margin
+    decided = [(float(t), int(k)) for t, k, ok in zip(times, order[:, 0], ahead) if ok]
+    if not decided:
+        return []
+    turns = [(float(times[0]), decided[0][1])]
+    for j, (t, k) in enumerate(decided):
+        if k != turns[-1][1] and all(k2 == k for _, k2 in decided[j : j + run]) and len(decided[j : j + run]) == run:
+            turns.append((t + window_s / 2, k))
+    return turns

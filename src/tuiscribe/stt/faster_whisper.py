@@ -74,8 +74,9 @@ class FasterWhisperTranscriber:
             condition_on_previous_text=False,
             initial_prompt=prompt or None,
             without_timestamps=False,  # timestamp mode is more robust on long chunks
+            word_timestamps=final,  # to split the text where the speaker changes
         )
-        kept, nsp, lp = [], [], []
+        kept, nsp, lp, words = [], [], [], []
         for s in segments:
             if s.no_speech_prob > 0.6 and s.avg_logprob < -1.0:
                 continue
@@ -86,6 +87,7 @@ class FasterWhisperTranscriber:
             if not text or _is_hallucination(text, s.no_speech_prob, s.avg_logprob):
                 continue
             kept.append(text)
+            words += [(float(w.start), float(w.end), w.word) for w in s.words or ()]
             nsp.append(s.no_speech_prob)
             lp.append(s.avg_logprob)
         text = re.sub(r"\s+", " ", " ".join(kept)).strip()
@@ -93,6 +95,7 @@ class FasterWhisperTranscriber:
             text=text,
             no_speech_prob=float(np.mean(nsp)) if nsp else None,
             avg_logprob=float(np.mean(lp)) if lp else None,
+            words=tuple(words) if final and words else None,
         )
 
 
