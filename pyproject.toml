@@ -1,6 +1,6 @@
 [project]
 name = "tuiscribe"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "PipeWire mic + system audio capture with live transcription to Markdown"
 readme = "README.md"
 authors = [
